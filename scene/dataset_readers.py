@@ -201,13 +201,13 @@ def readCamerasFromTransforms(path, transformsfile, white_background, extension=
             image_name = Path(cam_name).stem
             image = Image.open(image_path)
 
-            im_data = np.array(image.convert("RGBA"))
-
-            bg = np.array([1,1,1]) if white_background else np.array([0, 0, 0])
-
-            norm_data = im_data / 255.0
-            arr = norm_data[:,:,:3] * norm_data[:, :, 3:4] + bg * (1 - norm_data[:, :, 3:4])
-            image = Image.fromarray(np.array(arr*255.0, dtype=np.byte), "RGB")
+            # Keep the alpha channel so the object mask survives to training
+            # (random-bg + mask loss in train.py). The original code composited the
+            # rgba onto a FIXED bg here and dropped alpha -> 2DGS then reconstructed
+            # the constant background as a planar surface. loadCam() splits channel 4
+            # into Camera.gt_alpha_mask; a frame with no alpha becomes fully opaque
+            # (mask all-ones), reproducing the old no-mask behaviour.
+            image = image.convert("RGBA")
 
             fovy = focal2fov(fov2focal(fovx, image.size[0]), image.size[1])
             FovY = fovy 

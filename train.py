@@ -66,12 +66,31 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             viewpoint_stack = scene.getTrainCameras().copy()
         viewpoint_cam = viewpoint_stack.pop(randint(0, len(viewpoint_stack)-1))
         
-        render_pkg = render(viewpoint_cam, gaussians, pipe, background)
+        # Masked-object training: if the camera carries an alpha mask, render against
+        # a fresh RANDOM background each iteration and supervise the rendered alpha
+        # toward the mask. A random bg can't be matched by any constant-colour
+        # geometry, so 2DGS leaves the background empty -> a clean object. This works
+        # even for dark objects (a fixed black bg makes dark surfaces blend in), and
+        # is the general replacement for the -w/black-bg hack. Falls back to the fixed
+        # background when no mask is present.
+        gt_mask = viewpoint_cam.gt_alpha_mask
+        if gt_mask is not None:
+            gt_mask = gt_mask.cuda()
+            bg = torch.rand(3, dtype=torch.float32, device="cuda")
+        else:
+            bg = background
+
+        render_pkg = render(viewpoint_cam, gaussians, pipe, bg)
         image, viewspace_point_tensor, visibility_filter, radii = render_pkg["render"], render_pkg["viewspace_points"], render_pkg["visibility_filter"], render_pkg["radii"]
-        
+
         gt_image = viewpoint_cam.original_image.cuda()
+        if gt_mask is not None:
+            # composite the (straight) object RGB onto the SAME random bg as the render
+            gt_image = gt_image * gt_mask + bg[:, None, None] * (1.0 - gt_mask)
         Ll1 = l1_loss(image, gt_image)
         loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - ssim(image, gt_image))
+        if gt_mask is not None:
+            loss = loss + 0.5 * l1_loss(render_pkg["rend_alpha"], gt_mask)   # opacity -> object mask
         
         # regularization
         lambda_normal = opt.lambda_normal if iteration > 7000 else 0.0
